@@ -1,0 +1,559 @@
+### ПЕРВИЧНАЯ НАСТРОЙКА JWT (один раз)
+### Задайте adminEmail/adminPassword в http-client.private.env.json.
+### Сначала зарегистрируйте аккаунт, затем остановите коллекцию и назначьте ему ADMIN вручную SQL-командой из db/06_account_management.sql. После этого выполните следующий запрос входа.
+POST https://localhost:8443/auth/register
+Content-Type: application/json
+
+{"name": "Initial Administrator", "email": "{{adminEmail}}", "password": "{{adminPassword}}", "deviceId": "intellij-http-client"}
+
+### После ручного назначения ADMIN: вход и сохранение access/refresh в переменные клиента.
+POST https://localhost:8443/auth/login
+Content-Type: application/json
+
+{"email": "{{adminEmail}}", "password": "{{adminPassword}}", "deviceId": "intellij-http-client"}
+
+> {%
+    client.global.set("accessToken", response.body.accessToken);
+    client.global.set("refreshToken", response.body.refreshToken);
+%}
+
+### ЗАДАНИЕ 5. Проверка ротации refresh-токена
+### Передайте access в Bearer; защищённый endpoint должен вернуть 200.
+GET https://localhost:8443/api/auth/me
+Authorization: Bearer {{accessToken}}
+
+### Обновление пары (200): старый refresh сохраняется для проверки повтора.
+POST https://localhost:8443/auth/refresh
+Content-Type: application/json
+
+{"refreshToken": "{{refreshToken}}"}
+
+> {%
+    client.global.set("oldRefreshToken", client.global.get("refreshToken"));
+    client.global.set("accessToken", response.body.accessToken);
+    client.global.set("refreshToken", response.body.refreshToken);
+%}
+
+### Повтор старого refresh (401): новая пара не возвращается.
+POST https://localhost:8443/auth/refresh
+Content-Type: application/json
+
+{"refreshToken": "{{oldRefreshToken}}"}
+
+### После этого проверьте user_sessions: старый токен REVOKED, новая сессия ACTIVE.
+
+
+### Коллекция запросов: обработка лабораторных проб (IntelliJ IDEA HTTP Client)
+### Запускайте запросы сверху вниз. Идентификаторы сохраняются в переменные автоматически
+### ({{userId}}, {{sampleId}} ...), поэтому коллекция не зависит от тестовых данных в БД
+### и может выполняться повторно. Материал {{mat}} уникален для каждого прогона:
+### бизнес-операция "назначить методики" видит только методики этого сценария.
+
+
+
+### ЧАСТЬ A. CRUD: пользователи
+
+
+### A1. Создать пользователя (201). Заодно задаём уникальный материал сценария
+POST https://localhost:8443/api/users
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"name": "Maxim", "email": "maxim-{{$uuid}}@gmail.com"}
+
+> {%
+    client.global.set("userId", response.body.id);
+    client.global.set("mat", "blood-" + Date.now());
+%}
+
+### A2. Список пользователей (200)
+GET https://localhost:8443/api/users
+Authorization: Bearer {{accessToken}}
+
+### A3. Пользователь по id (200)
+GET https://localhost:8443/api/users/{{userId}}
+Authorization: Bearer {{accessToken}}
+
+### A4. Частичное обновление пользователя (200), email не меняется
+PATCH https://localhost:8443/api/users/{{userId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"name": "Maxim Ivanov"}
+
+
+### ЧАСТЬ B. CRUD: методики, пробы
+
+
+### B1. Методика A: диапазон 0..100, допустимый разброс 4 (201)
+POST https://localhost:8443/api/analysis-methods
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"name": "Glucose-{{mat}}", "allowedMaterial": "{{mat}}", "minValue": 0, "maxValue": 100, "maxSpread": 4}
+
+> {% client.global.set("methodAId", response.body.id); %}
+
+### B2. Методика B: диапазон 50..200, допустимый разброс 5 (201)
+POST https://localhost:8443/api/analysis-methods
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"name": "Hemoglobin-{{mat}}", "allowedMaterial": "{{mat}}", "minValue": 50, "maxValue": 200, "maxSpread": 5}
+
+> {% client.global.set("methodBId", response.body.id); %}
+
+### B3. Список методик (200)
+GET https://localhost:8443/api/analysis-methods
+Authorization: Bearer {{accessToken}}
+
+### B4. Методика по id (200)
+GET https://localhost:8443/api/analysis-methods/{{methodAId}}
+Authorization: Bearer {{accessToken}}
+
+### B5. Переименовать методику (200): правила не меняются, поэтому допустимо
+PATCH https://localhost:8443/api/analysis-methods/{{methodAId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"name": "Glucose-{{mat}}-v2"}
+
+### B6. ОШИБКА 400: минимум больше максимума
+POST https://localhost:8443/api/analysis-methods
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"name": "Broken-{{mat}}", "allowedMaterial": "{{mat}}", "minValue": 10, "maxValue": 5, "maxSpread": 1}
+
+### B7. Создать пробу (201): время и статус RECEIVED назначает сервер
+POST https://localhost:8443/api/samples
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"material": "{{mat}}", "customerId": {{userId}}}
+
+> {% client.global.set("sampleId", response.body.id); %}
+
+### B8. Список проб (200)
+GET https://localhost:8443/api/samples
+Authorization: Bearer {{accessToken}}
+
+### B9. Проба по id (200), статус RECEIVED
+GET https://localhost:8443/api/samples/{{sampleId}}
+Authorization: Bearer {{accessToken}}
+
+### B10. ОШИБКА 400: заказчика не существует
+POST https://localhost:8443/api/samples
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"material": "{{mat}}", "customerId": 999999}
+
+### B11. ОШИБКА 404: пробы не существует
+GET https://localhost:8443/api/samples/999999
+Authorization: Bearer {{accessToken}}
+
+
+### ЧАСТЬ C. Бизнес-операция 1: назначить пробе подходящие методики
+
+
+### C1. Назначить методики (201): создаются 2 исследования (A и B), проба -> IN_PROGRESS
+POST https://localhost:8443/api/samples/{{sampleId}}/order-analyses
+Authorization: Bearer {{accessToken}}
+
+> {%
+    client.global.set("analysisAId", response.body[0].id);
+    client.global.set("analysisBId", response.body[1].id);
+%}
+
+### C2. Проба стала IN_PROGRESS (200)
+GET https://localhost:8443/api/samples/{{sampleId}}
+Authorization: Bearer {{accessToken}}
+
+### C3. ОШИБКА 409: все подходящие методики уже назначены
+POST https://localhost:8443/api/samples/{{sampleId}}/order-analyses
+Authorization: Bearer {{accessToken}}
+
+### C4. CRUD исследований: список и по id (200)
+GET https://localhost:8443/api/analyses
+Authorization: Bearer {{accessToken}}
+
+###
+GET https://localhost:8443/api/analyses/{{analysisAId}}
+Authorization: Bearer {{accessToken}}
+
+### C5. ОШИБКА 409: такая методика уже назначена этой пробе
+POST https://localhost:8443/api/analyses
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"sampleId": {{sampleId}}, "methodId": {{methodAId}}}
+
+
+### ЧАСТЬ D. CRUD измерений и бизнес-операция 3: подтвердить все измерения
+
+
+### D1. Измерение 10 (201), не подтверждено
+POST https://localhost:8443/api/measurements
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"analysisId": {{analysisAId}}, "value": 10}
+
+> {% client.global.set("m1Id", response.body.id); %}
+
+### D2. Измерение 11 (201)
+POST https://localhost:8443/api/measurements
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"analysisId": {{analysisAId}}, "value": 11}
+
+> {% client.global.set("m2Id", response.body.id); %}
+
+### D3. Измерение 20 (201): в диапазоне методики, но это выброс
+POST https://localhost:8443/api/measurements
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"analysisId": {{analysisAId}}, "value": 20}
+
+> {% client.global.set("m3Id", response.body.id); %}
+
+### D4. ОШИБКА 400: значение вне диапазона методики 0..100
+POST https://localhost:8443/api/measurements
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"analysisId": {{analysisAId}}, "value": 200}
+
+### D5. Среднее пока null: подтверждённых измерений нет (200)
+GET https://localhost:8443/api/analyses/{{analysisAId}}
+Authorization: Bearer {{accessToken}}
+
+### D6. Изменить значение измерения (200)
+PATCH https://localhost:8443/api/measurements/{{m1Id}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"value": 10.0}
+
+### D7. ОШИБКА 409: подтвердить всё нельзя, разброс 20-10=10 > 4. Не подтверждается ничего
+POST https://localhost:8443/api/analyses/{{analysisAId}}/confirm-measurements
+Authorization: Bearer {{accessToken}}
+
+### D8. Все три измерения по-прежнему не подтверждены (200)
+GET https://localhost:8443/api/measurements
+Authorization: Bearer {{accessToken}}
+
+### D9. Удалить выброс (204)
+DELETE https://localhost:8443/api/measurements/{{m3Id}}
+Authorization: Bearer {{accessToken}}
+
+### D10. Подтвердить все измерения (200): среднее (10 + 11) / 2 = 10.5
+POST https://localhost:8443/api/analyses/{{analysisAId}}/confirm-measurements
+Authorization: Bearer {{accessToken}}
+
+### D11. ОШИБКА 409: неподтверждённых измерений не осталось
+POST https://localhost:8443/api/analyses/{{analysisAId}}/confirm-measurements
+Authorization: Bearer {{accessToken}}
+
+
+### ЧАСТЬ E. Бизнес-операции 4 и 5: завершить исследование / вернуть в работу
+
+
+### E1. ОШИБКА 409: у исследования B нет подтверждённых измерений
+POST https://localhost:8443/api/analyses/{{analysisBId}}/complete
+Authorization: Bearer {{accessToken}}
+
+### E2. Завершить исследование A (200): COMPLETED, среднее 10.5
+POST https://localhost:8443/api/analyses/{{analysisAId}}/complete
+Authorization: Bearer {{accessToken}}
+
+### E3. Проба всё ещё IN_PROGRESS: исследование B не завершено (200)
+GET https://localhost:8443/api/samples/{{sampleId}}
+Authorization: Bearer {{accessToken}}
+
+### E4. ОШИБКА 409: завершённое исследование не принимает измерений
+POST https://localhost:8443/api/measurements
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"analysisId": {{analysisAId}}, "value": 10}
+
+### E5. ОШИБКА 409: повторное завершение
+POST https://localhost:8443/api/analyses/{{analysisAId}}/complete
+Authorization: Bearer {{accessToken}}
+
+### E6. Подтверждённое измерение для B (201): диапазон 50..200
+POST https://localhost:8443/api/measurements
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"analysisId": {{analysisBId}}, "value": 100, "confirmed": true}
+
+### E7. Завершить исследование B (200)
+POST https://localhost:8443/api/analyses/{{analysisBId}}/complete
+Authorization: Bearer {{accessToken}}
+
+### E8. Завершены все исследования -> проба COMPLETED (200)
+GET https://localhost:8443/api/samples/{{sampleId}}
+Authorization: Bearer {{accessToken}}
+
+### E9. ОШИБКА 409: завершённую пробу отклонить нельзя
+POST https://localhost:8443/api/samples/{{sampleId}}/reject
+Authorization: Bearer {{accessToken}}
+
+### E10. ОШИБКА 409: к завершённой пробе нельзя добавить исследование
+POST https://localhost:8443/api/samples/{{sampleId}}/order-analyses
+Authorization: Bearer {{accessToken}}
+
+### E11. Вернуть исследование A в работу (200): IN_PROGRESS
+POST https://localhost:8443/api/analyses/{{analysisAId}}/reopen
+Authorization: Bearer {{accessToken}}
+
+### E12. Проба снова IN_PROGRESS (200)
+GET https://localhost:8443/api/samples/{{sampleId}}
+Authorization: Bearer {{accessToken}}
+
+### E13. ОШИБКА 409: исследование уже в работе, возвращать нечего
+POST https://localhost:8443/api/analyses/{{analysisAId}}/reopen
+Authorization: Bearer {{accessToken}}
+
+
+### ЧАСТЬ F. Бизнес-операция 2: отклонить пробу
+
+
+### F1. Отклонить пробу (200): REJECTED. Исследование A отменяется, завершённое B сохраняется
+POST https://localhost:8443/api/samples/{{sampleId}}/reject
+Authorization: Bearer {{accessToken}}
+
+### F2. Исследование A -> CANCELLED (200)
+GET https://localhost:8443/api/analyses/{{analysisAId}}
+Authorization: Bearer {{accessToken}}
+
+### F3. Исследование B осталось COMPLETED (200)
+GET https://localhost:8443/api/analyses/{{analysisBId}}
+Authorization: Bearer {{accessToken}}
+
+### F4. ОШИБКА 409: измерения отменённого исследования менять нельзя
+DELETE https://localhost:8443/api/measurements/{{m1Id}}
+Authorization: Bearer {{accessToken}}
+
+### F5. ОШИБКА 409: завершённое исследование отклонённой пробы вернуть в работу нельзя
+POST https://localhost:8443/api/analyses/{{analysisBId}}/reopen
+Authorization: Bearer {{accessToken}}
+
+### F6. ОШИБКА 409: повторное отклонение
+POST https://localhost:8443/api/samples/{{sampleId}}/reject
+Authorization: Bearer {{accessToken}}
+
+### F7. ОШИБКА 409: отклонённой пробе исследования не назначаются
+POST https://localhost:8443/api/samples/{{sampleId}}/order-analyses
+Authorization: Bearer {{accessToken}}
+
+
+### ЧАСТЬ G. Удаление: целостность данных (нет висячих ссылок)
+
+
+### G1. Вторая проба того же заказчика (201)
+POST https://localhost:8443/api/samples
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"material": "{{mat}}", "customerId": {{userId}}}
+
+> {% client.global.set("sample2Id", response.body.id); %}
+
+### G2. Исследование по методике A через CRUD-эндпоинт (201)
+POST https://localhost:8443/api/analyses
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"sampleId": {{sample2Id}}, "methodId": {{methodAId}}}
+
+> {% client.global.set("analysis2Id", response.body.id); %}
+
+### G3. Измерение (201)
+POST https://localhost:8443/api/measurements
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{"analysisId": {{analysis2Id}}, "value": 42, "confirmed": true}
+
+### G4. Удалить методику B (204): её исследование и измерения исчезают, проба остаётся
+DELETE https://localhost:8443/api/analysis-methods/{{methodBId}}
+Authorization: Bearer {{accessToken}}
+
+### G5. ОШИБКА 404: исследование B удалено вместе с методикой
+GET https://localhost:8443/api/analyses/{{analysisBId}}
+Authorization: Bearer {{accessToken}}
+
+### G6. Удалить исследование (204): проба {{sample2Id}} вернётся в RECEIVED
+DELETE https://localhost:8443/api/analyses/{{analysis2Id}}
+Authorization: Bearer {{accessToken}}
+
+### G7. Проба {{sample2Id}} снова RECEIVED (200)
+GET https://localhost:8443/api/samples/{{sample2Id}}
+Authorization: Bearer {{accessToken}}
+
+### G8. Снова назначить методики пробе 2 (201), чтобы у неё были зависимые данные для каскадного удаления
+POST https://localhost:8443/api/samples/{{sample2Id}}/order-analyses
+Authorization: Bearer {{accessToken}}
+
+### G9. Удалить пользователя (204): удаляются все его пробы, исследования и измерения
+DELETE https://localhost:8443/api/users/{{userId}}
+Authorization: Bearer {{accessToken}}
+
+### G10. ОШИБКА 404: пробы пользователя удалены
+GET https://localhost:8443/api/samples/{{sampleId}}
+Authorization: Bearer {{accessToken}}
+
+### G11. ОШИБКА 404: семплы удалены
+GET https://localhost:8443/api/samples/{{sample2Id}}
+Authorization: Bearer {{accessToken}}
+
+### G12. ОШИБКА 404: анализы удалены
+GET https://localhost:8443/api/analyses/{{analysisAId}}
+Authorization: Bearer {{accessToken}}
+
+### G13. ОШИБКА 404: измерения удалены
+GET https://localhost:8443/api/measurements/{{m1Id}}
+Authorization: Bearer {{accessToken}}
+
+### G14. Убрать методику A (204)
+DELETE https://localhost:8443/api/analysis-methods/{{methodAId}}
+Authorization: Bearer {{accessToken}}
+
+
+### ЧАСТЬ H. Регистрация и ограничения CUSTOMER
+### До выполнения задайте customerEmail/customerPassword в http-client.private.env.json.
+
+### H0. Слабый пароль отклоняется (400)
+POST https://localhost:8443/auth/register
+Content-Type: application/json
+
+{"name": "Weak Password", "email": "weak-{{$uuid}}@gmail.com", "password": "weak"}
+
+### H1. Регистрация: роль всегда CUSTOMER, customerId создаётся сервером (201)
+POST https://localhost:8443/auth/register
+Content-Type: application/json
+
+{"name": "Demo Customer", "email": "{{customerEmail}}", "password": "{{customerPassword}}", "role": "ADMIN", "status": "LOCKED"}
+
+### H1-login. Войти как CUSTOMER и сохранить отдельный access-токен
+POST https://localhost:8443/auth/login
+Content-Type: application/json
+
+{"email": "{{customerEmail}}", "password": "{{customerPassword}}", "deviceId": "customer-http-client"}
+
+> {%
+    client.global.set("customerAccessToken", response.body.accessToken);
+    client.global.set("customerRefreshToken", response.body.refreshToken);
+%}
+
+### H1b. Повторная регистрация с тем же e-mail (409)
+POST https://localhost:8443/auth/register
+Content-Type: application/json
+
+{"name": "Duplicate", "email": "{{customerEmail}}", "password": "AnotherStrong123!"}
+
+### H2. Профиль вошедшего пользователя (200): роль CUSTOMER
+GET https://localhost:8443/api/auth/me
+Authorization: Bearer {{customerAccessToken}}
+
+### H2a. Профиль вошедшего пользователя (200): роль ADMIN
+GET https://localhost:8443/api/auth/me
+Authorization: Bearer {{accessToken}}
+
+### H3. Получить только собственные пробы (200; до создания пробы список может быть пустым)
+GET https://localhost:8443/api/samples
+Authorization: Bearer {{customerAccessToken}}
+
+### H4. Создать пробу без customerId: сервер привяжет её к текущей учетной записи (201)
+POST https://localhost:8443/api/samples
+Authorization: Bearer {{customerAccessToken}}
+Content-Type: application/json
+
+{"material": "blood"}
+
+> {% client.global.set("customerSampleId", response.body.id); %}
+
+### H4b. Проверить, что созданная проба попала в собственный список (200)
+GET https://localhost:8443/api/samples
+Authorization: Bearer {{customerAccessToken}}
+
+### H5. Заказать исследования собственной пробы (201): CUSTOMER разрешено
+POST https://localhost:8443/api/samples/{{customerSampleId}}/order-analyses
+Authorization: Bearer {{customerAccessToken}}
+
+> {% client.global.set("customerAnalysisId", response.body[0].id); %}
+
+### H6. Попытка прочитать чужую пробу (404): идентификатор не раскрывает факт существования
+GET https://localhost:8443/api/samples/1
+Authorization: Bearer {{customerAccessToken}}
+
+### H7. Попытка изменить справочник методик (403): CUSTOMER не имеет прав
+POST https://localhost:8443/api/analysis-methods
+Authorization: Bearer {{customerAccessToken}}
+Content-Type: application/json
+
+{"name": "Forbidden", "allowedMaterial": "blood", "minValue": 0, "maxValue": 1, "maxSpread": 1}
+
+### H7a. Попытка создать пробу для чужого customerId (403)
+POST https://localhost:8443/api/samples
+Authorization: Bearer {{customerAccessToken}}
+Content-Type: application/json
+
+{"material": "blood", "customerId": 1}
+
+### H8. Попытка отклонить пробу заказчиком (403)
+POST https://localhost:8443/api/samples/{{customerSampleId}}/reject
+Authorization: Bearer {{customerAccessToken}}
+
+### H9. В JWT-схеме CSRF-заголовок не используется: запрос с Bearer выполняется без cookie/CSRF.
+
+
+### ЧАСТЬ I. LAB_TECHNICIAN
+### Выполните I1, затем назначьте аккаунту LAB_TECHNICIAN через db/06_account_management.sql. После этого выполните I2-I4.
+
+### I1. Создать аккаунт сотрудника (публичная регистрация всегда создаёт CUSTOMER; 201)
+POST https://localhost:8443/auth/register
+Content-Type: application/json
+
+{"name": "Demo Lab Technician", "email": "{{techEmail}}", "password": "{{techPassword}}"}
+
+### I1-login. После SQL-смены роли выполнить вход и сохранить access
+POST https://localhost:8443/auth/login
+Content-Type: application/json
+
+{"email": "{{techEmail}}", "password": "{{techPassword}}", "deviceId": "technician-http-client"}
+
+> {% client.global.set("techAccessToken", response.body.accessToken); %}
+
+### I2. Войти как LAB_TECHNICIAN и просмотреть все пробы (200)
+GET https://localhost:8443/api/samples
+Authorization: Bearer {{techAccessToken}}
+
+### I3. Выполнить бизнес-операцию отклонения пробы (200)
+POST https://localhost:8443/api/samples/{{customerSampleId}}/reject
+Authorization: Bearer {{techAccessToken}}
+
+### I4. Попытка управлять заказчиками сотрудником (403): только ADMIN
+GET https://localhost:8443/api/users
+Authorization: Bearer {{techAccessToken}}
+
+
+### ЧАСТЬ J. Ошибка аутентификации
+### J1. Запрос без Authorization (401, WWW-Authenticate: Bearer)
+GET https://localhost:8443/api/auth/me
+
+### J2. Неверный/неподходящий по типу access JWT (401)
+GET https://localhost:8443/api/auth/me
+Authorization: Bearer not.a.valid.jwt
+
+### J3. Неверный пароль при входе (401)
+POST https://localhost:8443/auth/login
+Content-Type: application/json
+
+{"email": "{{adminEmail}}", "password": "wrong-password"}

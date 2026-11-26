@@ -1,0 +1,44 @@
+# HTTPS (задание 6). Цепочка: RBPO Root CA -> RBPO Issuing CA -> собственный промежуточный CA -> сервер.
+server:
+  port: ${SERVER_PORT:8443}
+  ssl:
+    enabled: true
+    key-store: classpath:lab6-server.p12
+    key-store-type: PKCS12
+    key-store-password: ${SSL_KEY_STORE_PASSWORD}
+    key-alias: server
+
+spring:
+  application:
+    name: demo
+
+  config:
+    # Секреты лежат в файле .env (образец - .env.example).
+    # Формат строк: KEY=value. Значения доступны ниже как ${KEY}.
+    import: optional:file:.env[.properties]
+
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:lab_db}
+    username: ${DB_USER:lab_app}      # ограниченный пользователь БД (только DML), не владелец и не postgres
+    password: ${DB_PASSWORD}          # без значения по умолчанию: пароль берётся только из окружения/.env
+
+  jpa:
+    open-in-view: false               # сессия БД живёт только внутри сервисов
+    hibernate:
+      ddl-auto: validate              # схему создают SQL-скрипты из db/, приложение лишь проверяет соответствие
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+
+# CORS: задавайте только доверенные origin, через запятую. Для локального SPA по умолчанию Vite/React dev origin.
+app:
+  cors:
+    allowed-origins: ${APP_CORS_ALLOWED_ORIGINS:http://localhost:3000}
+
+
+# Оба типа JWT подписываются одним секретом HS256 (Base64, минимум 32 случайных байта).
+jwt:
+  secret: ${JWT_SECRET}
+  access-expiration-ms: ${JWT_ACCESS_EXPIRATION_MS:900000}
+  refresh-expiration-ms: ${JWT_REFRESH_EXPIRATION_MS:604800000}

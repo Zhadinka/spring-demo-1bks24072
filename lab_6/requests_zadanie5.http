@@ -1,0 +1,47 @@
+### ЗАДАНИЕ 5. Проверка login -> access -> refresh -> replay
+### Укажите authEmail и authPassword в локальном http-client.private.env.json.
+### Учетная запись должна быть заранее зарегистрирована и иметь статус ACTIVE.
+
+### 1. Login: получить первую тестируемую пару (200, одна новая ACTIVE-сессия)
+POST https://localhost:8443/auth/login
+Content-Type: application/json
+
+{"email": "{{authEmail}}", "password": "{{authPassword}}", "deviceId": "zadanie5-http-client"}
+
+> {%
+    client.global.set("zadanie5AccessToken", response.body.accessToken);
+    client.global.set("zadanie5RefreshToken", response.body.refreshToken);
+%}
+
+### 2. Access принимается защищённым endpoint (200)
+GET https://localhost:8443/api/auth/me
+Authorization: Bearer {{zadanie5AccessToken}}
+
+### 3. Refresh rotation: возвращается другая пара (200)
+POST https://localhost:8443/auth/refresh
+Content-Type: application/json
+
+{"refreshToken": "{{zadanie5RefreshToken}}"}
+
+> {%
+    const previousAccess = client.global.get("zadanie5AccessToken");
+    const previousRefresh = client.global.get("zadanie5RefreshToken");
+    client.test("оба токена заменены", function () {
+        client.assert(response.body.accessToken !== previousAccess, "accessToken не ротирован");
+        client.assert(response.body.refreshToken !== previousRefresh, "refreshToken не ротирован");
+    });
+    client.global.set("zadanie5OldRefreshToken", previousRefresh);
+    client.global.set("zadanie5AccessToken", response.body.accessToken);
+    client.global.set("zadanie5RefreshToken", response.body.refreshToken);
+%}
+
+### 4. Повтор старого refresh: отказ 401, новая пара не возвращается
+POST https://localhost:8443/auth/refresh
+Content-Type: application/json
+
+{"refreshToken": "{{zadanie5OldRefreshToken}}"}
+
+### 5. Проверка в PostgreSQL (выполнить отдельно в psql/pgAdmin)
+### Для выбранного пользователя старая строка после replay должна быть REVOKED, новая — ACTIVE. Другой строки от replay появиться не должно.
+### SELECT id, username, device_id, status, access_token_expiry, refresh_token_expiry
+### FROM user_sessions WHERE lower(username) = lower('<authEmail>') ORDER BY refresh_token_expiry;
